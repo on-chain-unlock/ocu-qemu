@@ -1,0 +1,114 @@
+--- a/tee-supplicant/src/rpmb.c
++++ b/tee-supplicant/src/rpmb.c
+@@ -414,6 +414,87 @@
+ 	.size = EMU_RPMB_SIZE_BYTES
+ };
+ 
++/* QEMU lab only. File contains the emulated key. CRC detects accidental damage only. */
++#include <errno.h>
++#include <stdio.h>
++#define OCU_DIR "/var/lib/tee"
++#define OCU_DATA OCU_DIR "/rpmb-emu.bin"
++struct ocu_disk {
++ uint32_t version, counter;
++ uint8_t key[32], bytes[EMU_RPMB_SIZE_BYTES];
++ uint32_t crc;
++};
++static struct ocu_disk ocu_image;
++static int ocu_state;
++static uint32_t ocu_crc(void)
++{
++ const uint8_t *p=(const uint8_t *)&ocu_image;
++ uint32_t v=~0u;
++ size_t i=0;
++ for(i=0;i<sizeof(ocu_image)-sizeof(uint32_t);i++){
++  unsigned b=0;
++  v^=p[i];
++  for(b=0;b<8;b++)v=(v>>1)^((0u-(v&1u))&0xedb88320u);
++ }
++ return ~v;
++}
++static bool ocu_io(int fd,bool writing)
++{
++ uint8_t *p=(uint8_t *)&ocu_image;
++ size_t n=sizeof(ocu_image);
++ while(n){
++  ssize_t r=writing?write(fd,p,n):read(fd,p,n);
++  if(r<0&&errno==EINTR)continue;
++  if(r<=0)return false;
++  p+=r;n-=(size_t)r;
++ }
++ return true;
++}
++static bool ocu_load(void)
++{
++ int fd=-1;
++ struct stat st={0};
++ bool ok=false;
++ if(ocu_state)return ocu_state==1;
++ ocu_state=-1;
++ if(access("/run/ocu-mounted",F_OK))return false;
++ fd=open(OCU_DATA,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
++ if(fd<0){
++  if(errno!=ENOENT||access(OCU_DIR "/allow-first",F_OK))return false;
++ }else{
++  ok=!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_size==(off_t)sizeof(ocu_image)&&
++     ocu_io(fd,false)&&ocu_image.version==1&&ocu_image.crc==ocu_crc();
++  close(fd);
++  if(!ok)return false;
++  memcpy(rpmb_emu.buf,ocu_image.bytes,sizeof(rpmb_emu.buf));
++  memcpy(rpmb_emu.key,ocu_image.key,sizeof(rpmb_emu.key));
++  rpmb_emu.key_set=true;
++  rpmb_emu.write_counter=ocu_image.counter;
++  if(unlink(OCU_DIR "/allow-first")&&errno!=ENOENT)return false;
++ }
++ ocu_state=1;
++ return true;
++}
++static bool ocu_save(void)
++{
++ int fd=-1;
++ bool ok=false;
++ ocu_state=-1;
++ ocu_image.version=1;
++ ocu_image.counter=rpmb_emu.write_counter;
++ memcpy(ocu_image.bytes,rpmb_emu.buf,sizeof(rpmb_emu.buf));
++ memcpy(ocu_image.key,rpmb_emu.key,sizeof(rpmb_emu.key));
++ ocu_image.crc=ocu_crc();
++ if(unlink(OCU_DATA ".new")&&errno!=ENOENT)return false;
++ fd=open(OCU_DATA ".new",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
++ if(fd<0)return false;
++ ok=ocu_io(fd,true)&&!fsync(fd);
++ if(close(fd)||!ok||rename(OCU_DATA ".new",OCU_DATA))return false;
++ if(unlink(OCU_DIR "/allow-first")&&errno!=ENOENT)return false;
++ ocu_state=1;
++ return true;
++}
++
+ static struct rpmb_emu *mem_for_fd(int fd)
+ {
+ 	static int sfd = -1;
+@@ -978,7 +1059,22 @@
+ 	uint32_t res = 0;
+ 
+ 	tee_supp_mutex_lock(&rpmb_mutex);
+-	res = rpmb_process_request_unlocked(req, req_size, rsp, rsp_size);
++	#ifdef RPMB_EMU
++ if (!ocu_load()) {
++  EMSG("OCU RPMB load failed");
++  res = TEEC_ERROR_GENERIC;
++ } else {
++  bool had_key = rpmb_emu.key_set;
++  uint32_t previous = rpmb_emu.write_counter;
++  res = rpmb_process_request_unlocked(req, req_size, rsp, rsp_size);
++  if ((had_key != rpmb_emu.key_set || previous != rpmb_emu.write_counter) && !ocu_save()) {
++   EMSG("OCU RPMB save failed");
++   res = TEEC_ERROR_GENERIC;
++  }
++ }
++#else
++ res = rpmb_process_request_unlocked(req, req_size, rsp, rsp_size);
++#endif
+ 	tee_supp_mutex_unlock(&rpmb_mutex);
+ 
+ 	return res;

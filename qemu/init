@@ -1,0 +1,64 @@
+#!/bin/sh
+set -eu
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+umask 077
+ulimit -c 0
+halt_lab() { echo "OCU LAB STOP: check preceding errors"; while :; do sleep 60; done; }
+trap halt_lab EXIT
+echo "OCU: integrated lab init"
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs -o mode=755,nosuid,nodev tmpfs /run
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+mkdir -p /var/lib/tee
+mount -t selinuxfs selinuxfs /sys/fs/selinux
+[ "$(cat /sys/block/dm-0/dm/name)" = ocu-root ]
+grep -q ' / squashfs ro' /proc/mounts
+echo 'OCU: verified root mounted'
+mount -t 9p -o trans=virtio,version=9p2000.L,nodev,nosuid,noexec ocusec /var/lib/tee
+mount -t 9p -o trans=virtio,version=9p2000.L,nodev,nosuid,noexec ocudata /opt/ocu/Data
+for node in /proc/sys/kernel/dmesg_restrict /proc/sys/kernel/kptr_restrict; do
+ if [ -e "$node" ]; then
+   case "$node" in */kptr_restrict) echo 2 > "$node";; *) echo 1 > "$node";; esac
+ fi
+done
+chown 0:1100 /dev/tee0
+chown 0:102 /dev/teepriv0
+chmod 0660 /dev/tee0 /dev/teepriv0
+chown 1100:1100 /opt/ocu/Data
+chown 101:102 /var/lib/tee
+chmod 0700 /opt/ocu/Data /var/lib/tee
+touch /run/ocu-mounted
+chmod 0644 /run/ocu-mounted
+/etc/ocu-load
+echo 'OCU: SELinux enforcing'
+/etc/ocu-load supp
+sleep 1
+sp=$(pidof tee-supplicant)
+grep -q ':ocu_supp_t' /proc/$sp/attr/current
+check_identity() {
+ grep -Eq "^Uid:[[:space:]]+$2[[:space:]]+$2[[:space:]]+$2[[:space:]]+$2$" /proc/$1/status
+ grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/$1/status
+ grep -Eq "^CapEff:[[:space:]]+0+$" /proc/$1/status
+}
+check_identity "$sp" 101
+echo "OCU: supplicant domain OK, UID 101"
+ip link set lo up
+ip link set eth0 up
+ip addr add 10.0.2.15/24 dev eth0
+ip route add default via 10.0.2.2
+echo 'nameserver 10.0.2.3' >/run/resolv.conf
+chmod 0644 /run/resolv.conf
+cd /opt/ocu
+/etc/ocu-load app </dev/null &
+p=$!
+sleep 2
+if ! grep -q ':ocu_app_t' /proc/$p/attr/current; then
+ kill "$p" 2>/dev/null || true
+ echo 'OCU: parent failed or incorrect domain'
+ exit 1
+fi
+check_identity "$p" 1100
+echo "OCU: parent domain OK, UID 1100, PID $p"
+while kill -0 "$p" 2>/dev/null; do sleep 5; done
+echo 'OCU: parent exited'
