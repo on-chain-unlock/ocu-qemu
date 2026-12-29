@@ -56,3 +56,23 @@ bash ocu.sh update --optee-root "$OP" --previous "$SAVE" --sdk "$SDK" --parent "
 - Missing veritysetup: install cryptsetup-bin. Preserve /usr/sbin in PATH.
 - Missing or corrupt RPMB, identity mismatch or changed firmware: stop and retain evidence. Do not initialize a replacement over existing state.
 - Access logs are under integrated-v1/state/data. Inspect console.log locally. Boot traces are under integrated-v1/verified-boot-lab. Redact sensitive details before sharing.
+
+
+## QEMU clock synchronization and 2.0.0 migration
+
+The update tool accepts the original reviewed OCU QEMU 2.0.0
+initialization script during backup through an explicit SHA-256
+allowlist. Updated images must contain the current initialization
+script. Unknown initialization scripts are rejected.
+
+Keep the previous deployment stopped during migration.
+Preserve the encrypted backup until the updated deployment has
+been successfully tested.
+
+The QEMU guest checks its emulated RTC before launching OCU and
+approximately every 60 seconds. A delay exceeding five seconds
+triggers forward synchronization. Backward adjustments are avoided.
+
+The host clock must be accurate. Forward adjustments may affect
+wall-clock-based lockouts. Hardware integrators must provide an
+appropriate trusted time source.

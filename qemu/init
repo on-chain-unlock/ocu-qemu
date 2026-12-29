@@ -49,6 +49,41 @@ ip addr add 10.0.2.15/24 dev eth0
 ip route add default via 10.0.2.2
 echo 'nameserver 10.0.2.3' >/run/resolv.conf
 chmod 0644 /run/resolv.conf
+# QEMU RTC synchronization
+rtc_state=ok
+
+rtc_warn() {
+ if [ "$rtc_state" != "$1" ]; then
+  echo "OCU RTC: $1"
+ fi
+ rtc_state=$1
+}
+
+rtc_check() {
+ rtc=$(cat /sys/class/rtc/rtc0/since_epoch 2>/dev/null) || rtc=
+ now=$(date +%s 2>/dev/null) || now=
+
+ case "$rtc:$now" in
+  :*|*:|*[!0-9:]*) rtc_warn unavailable; return 0;;
+ esac
+
+ gap=$((rtc - now))
+
+ if [ "$gap" -gt 5 ]; then
+  if hwclock -s -u -f /dev/rtc0 2>/dev/null; then
+   echo "OCU RTC: synchronized, prior lag ${gap}s"
+   rtc_state=ok
+  else
+   rtc_warn sync_failed
+  fi
+ elif [ "$gap" -lt -5 ]; then
+  rtc_warn guest_ahead_no_adjustment
+ else
+  rtc_state=ok
+ fi
+}
+
+rtc_check
 cd /opt/ocu
 /etc/ocu-load app </dev/null &
 p=$!
@@ -60,5 +95,13 @@ if ! grep -q ':ocu_app_t' /proc/$p/attr/current; then
 fi
 check_identity "$p" 1100
 echo "OCU: parent domain OK, UID 1100, PID $p"
-while kill -0 "$p" 2>/dev/null; do sleep 5; done
+ticks=0
+while kill -0 "$p" 2>/dev/null; do
+ sleep 5
+ ticks=$((ticks + 1))
+ if [ "$ticks" -ge 12 ]; then
+  ticks=0
+  rtc_check
+ fi
+done
 echo 'OCU: parent exited'

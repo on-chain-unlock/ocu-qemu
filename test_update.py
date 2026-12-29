@@ -90,3 +90,15 @@ with tempfile.TemporaryDirectory() as d:
         assert not (dest/'BUILD_FAILED').exists()
         deny(finish)
     print('PASS simulated kernel resume, backup binding, state recovery and repeat refusal')
+
+
+current=(b.here/'qemu/init').read_bytes()
+legacy=current[:current.index(b'# QEMU RTC synchronization')]+current[current.index(b'cd /opt/ocu\n'):]
+legacy=legacy[:legacy.index(b'ticks=0\n')]+b'while kill -0 "$p" 2>/dev/null; do sleep 5; done\n'+legacy[legacy.index(b"echo 'OCU: parent exited'"):]
+b.check_init(legacy,predecessor=True)
+deny(lambda:b.check_init(legacy))
+for previous in (False,True):
+    b.check_init(current,predecessor=previous)
+    for altered in (legacy+b' ',current+b' ',b''):
+        deny(lambda:b.check_init(altered,predecessor=previous))
+print('PASS reviewed predecessor only for capture, strict target and modified init rejection')

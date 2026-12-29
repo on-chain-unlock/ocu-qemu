@@ -118,15 +118,23 @@ def qemu(a,tmp,exe,configured):
         run(['bash','lab.sh','build'],cwd=here/'qemu',env={**os.environ,'UPDATE':str(a.out),'OPTEE_ROOT':str(a.optee_root)})
         check=cmd('unsquashfs','-cat',a.out/'integrated-v1/verified-boot-lab/boot/rootfs.squashfs',SDK)
         require(check==configured,'Boot SDK mismatch')
-def check_image(boot,root):
+def check_init(actual, *, predecessor=False):
+    if actual == (here/'qemu/init').read_bytes():
+        return
+    # Original reviewed OCU QEMU 2.0.0 init
+    legacy = '21e51fbb78daf3fa2d683be156858249f75da656c0b3c47862b0db1b3254d774'
+    require(predecessor and hashlib.sha256(actual).hexdigest()==legacy,
+            'Unexpected init: use the original trusted builder for backup')
+
+def check_image(boot,root,*,predecessor=False):
     for name in (SDK,TA,APP,'usr/sbin/tee-supplicant','opt/ocu/test.cfg'):
         require(cmd('unsquashfs','-cat',boot/'rootfs.squashfs',name)==root.regular(name).data,'Image mismatch '+name)
-    require(cmd('unsquashfs','-cat',boot/'rootfs.squashfs','etc/ocu-init')==(here/'qemu/init').read_bytes(),'Unexpected init')
+    check_init(cmd('unsquashfs','-cat',boot/'rootfs.squashfs','etc/ocu-init'),predecessor=predecessor)
 def capture(old):
     template=old/'prepared/ocu-rootfs.cpio.gz'
     def check(boot,data):
         root=Root(template)
-        check_image(boot,root)
+        check_image(boot,root,predecessor=True)
         require(data==template.read_bytes(),'Template changed')
         slots.extract(root.regular(SDK).data)
     return snapshot.capture(old,snapshot.read_file(template),check)
